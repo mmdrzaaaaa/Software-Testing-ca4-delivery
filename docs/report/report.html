@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CA4 · Test coverage and mutation testing of the course enrollment module</title>
+<link rel="stylesheet" href="report.css">
+</head>
+<body>
+
+<header>
+<h1>CA4 · Test coverage and mutation testing of the course enrollment module</h1>
+<p class="byline">Software Testing · 810102501 and 810102423</p>
+</header>
+
+<p>We tested the three-class enrollment module without changing <code>src/main/java</code>. An AI baseline came first. We then added black-box tests from EP, BVA and an FSM, white-box tests from Edge-Pair and CACC analysis, and targeted mutation tests. JaCoCo 0.8.12 and PITest 1.20.4 (<code>STRONGER</code> mutators, as configured in <code>pom.xml</code>) measured every stage. The AI suite was already strong on the numbers: 99% of lines and 168 of 172 mutants. The interesting findings are therefore in what the numbers do not show: gaps in the AI's models, two infeasible Edge-Pair requirements, three equivalent mutants, and a real fault that the final suite still misses.</p>
+
+<p class="map">Repository: <code>src/test/java/edu/university/enrollment/{baseline_ai, blackbox, whitebox, mutation}</code> · HTML reports in <code>reports/baseline</code> and <code>reports/final</code> (JaCoCo in <code>jacoco/</code>, PITest in <code>pit/</code>) · AI prompt and verbatim answer in <code>docs/ai-baseline</code> · supporting experiments in <code>docs/experiments</code>.</p>
+
+<h2>0 · Stage zero: AI baseline</h2>
+
+<p><b>Tool and prompt.</b> We used Claude Opus 5.5 (Anthropic) with high reasoning effort, in a fresh session. The session received only our prompt, with no repository, files or tools. Our prompt pasted the three classes and asked, in one message: <i>“Please give me three things: (1) a JUnit 5 test suite for these classes (Java 17, JUnit Jupiter 5.11 with junit-jupiter-params available), in package <code>edu.university.enrollment.baseline_ai</code>, each class name ending in <code>Test</code>; (2) an Equivalence Partitioning / Boundary Value Analysis table for the main input-driven behaviours of the module; (3) an initial finite state machine model of the enrollment lifecycle: states, events and transitions.”</i> A one-line preface asked for the answer in a single reply: the Java classes first, then the table, then the FSM. The prompt did not mention coverage criteria, mutation testing or any trap in the code. The full prompt is in <code>docs/ai-baseline/prompt.md</code>, and the answer is in <code>response.md</code> without changes.</p>
+
+<p><b>Compile errors and failing tests:</b> none. We copied the seven test classes out of the answer unchanged. <code>mvn clean test</code> compiled them and ran 167 test executions (67 test methods, including parameterized ones), all green. No fix was needed, so nothing in <code>baseline_ai</code> was modified.</p>
+
+<table class="narrow">
+<tr><th>Baseline metric (<code>reports/baseline</code>)</th><th>Value</th></tr>
+<tr><td>Tests</td><td>7 classes · 67 methods · 167 executions</td></tr>
+<tr><td>JaCoCo line coverage (all classes)</td><td>132 / 133 = 99.2%</td></tr>
+<tr><td>JaCoCo branch coverage</td><td>100 / 102 = 98.0%</td></tr>
+<tr><td>JaCoCo instruction coverage</td><td>742 / 743 = 99.9%</td></tr>
+<tr><td>PITest mutation coverage (killed / generated)</td><td>168 / 172 = 97.7%</td></tr>
+<tr><td>PITest test strength (killed / covered)</td><td>168 / 172 = 97.7% (no NO_COVERAGE mutants)</td></tr>
+</table>
+
+<p><b>First impression.</b> On these numbers we would trust the AI suite far more than we expected. It checks exact amounts, audit messages and failure counters, not just that calls do not crash. It even includes tests named after CACC pairs. Still, the 1 missed line and 2 missed branches are all in <code>promoteNextWaitlisted</code>, and the numbers cannot tell us whether they are reachable. Nor do the numbers show whether the AI's EP/BVA table and FSM are correct as models. The rest of this report checks those questions directly.</p>
+
+<h2>1 · Black-box modelling: EP, BVA and FSM</h2>
+
+<h3>1.1 Audit of the AI's EP/BVA table</h3>
+<ol class="tight">
+<li><b>Completeness violation: the subclass-dependent prerequisite partitions.</b> Rows P11–P13 list the basic course, a regular participant without placement on an advanced course, and the <i>valid</i> scholarship combinations. The invalid class “ScholarshipParticipant on an advanced course with neither placement nor waiver → <code>PREREQUISITE</code>” is missing. The scholarship-on-basic-course class is missing too. The rejection rule depends on the runtime subclass (the call on line 83 is overridden at <code>ScholarshipParticipant.java:25-26</code>), so the table does not cover the input domain. The AI's tests do contain that row (<code>RegistrationValidationTest</code>, line 116). The table and the tests disagree.</li>
+<li><b>Disjointness violation: one value, two classes.</b> S3 calls a scholarship percent &gt; 100 <i>invalid</i>. D3 uses 150 as a <i>valid</i> value that gives a price of 0. Both rows describe the same characteristic, and their classes overlap. The cause is that the table mixes two interfaces. <code>register</code> validates the percentage, while the public <code>calculatePayableAmount</code> does not (it clamps on lines 93 and 100). The characteristic must be partitioned separately for each entry point.</li>
+<li><b>Dependent boundaries are modelled as independent ones.</b> D1 gives age 30/31 as the loyalty boundary and only notes “(regular)” in the result column. The age characteristic is not partitioned by subclass, so the ScholarshipParticipant class has no row: there the boundary disappears, because clause <i>d</i> on line 97 makes the age irrelevant. In S4, “the larger value wins” is only true when no loyalty bonus applies. With loyalty, the code adds 10 points <i>to the scholarship</i>: 24% becomes 34%, not max(25, 24). The cap boundary is also sampled at 85/90/95 instead of B−1/B/B+1 = 89/90/91.</li>
+<li><b>Boundary B+1 not analysed.</b> R1/R2 test the occupancy boundary at <i>capacity − 1</i> and <i>capacity</i>, but never argue about B+1. It is infeasible. <code>register</code> adds an active record only when <code>activeEnrollmentCount() &lt; capacity</code> (line 63), and a promotion (line 148) happens only right after a refund has freed a seat. So active ≤ capacity always holds.</li>
+</ol>
+
+<p><b>Final EP/BVA table.</b> V = valid, X = invalid. The boundary values in bold are tested; all tests are in <code>blackbox</code>. Our table splits the characteristics per entry point and states each dependent boundary explicitly.</p>
+<table class="small fixed">
+<colgroup><col style="width:20%"><col style="width:25%"><col style="width:17%"><col style="width:38%"></colgroup>
+<tr><th>Characteristic (entry point)</th><th>Partitions</th><th>Boundary values</th><th>Test method</th></tr>
+<tr><td>capacity (constructor)</td><td>X ≤ 0 · V ≥ 1</td><td><b>0, 1, 2</b> (+ MIN, 500)</td><td><code>CourseConstructionEpBvaTest.capacityBelowOneIsInvalid / capacityFromOneIsValid</code></td></tr>
+<tr><td>basePrice (constructor)</td><td>X &lt; 0 · V ≥ 0</td><td><b>−1, 0, 1</b></td><td><code>negativeBasePriceIsInvalid / nonNegativeBasePriceIsValid</code></td></tr>
+<tr><td>id (constructor, register)</td><td>X null · X blank after trim · V non-blank (trimmed)</td><td>"", " ", "\t", " a " ≡ "a"</td><td><code>RegistrationValidationEpBvaTest.nullIdAndNullParticipantAreInvalidInputs / blankIdIsRejected / idIsTrimmedSoPaddedIdsAreTheSameParticipant</code></td></tr>
+<tr><td>age (register)</td><td>X &lt; 16 · V 16–100 · X &gt; 100</td><td><b>15, 16, 17 · 99, 100, 101</b></td><td><code>ageOutsideSixteenToHundredIsRejected / ageFromSixteenToHundredIsAccepted</code></td></tr>
+<tr><td>blacklisted (register)</td><td>X true · V false</td><td>–</td><td><code>blacklistedParticipantIsRejected</code></td></tr>
+<tr><td>completedCourses (register)</td><td>X &lt; 0 · V ≥ 0</td><td><b>−1, 0, 1</b></td><td><code>completedCoursesBoundaryAtZero</code></td></tr>
+<tr><td>prerequisite = f(course level, subclass, placement, waiver)</td><td>V basic course (both subclasses) · V/X advanced regular · V/X advanced scholarship</td><td>7-row decision table</td><td><code>prerequisiteDependsOnCourseLevelAndParticipantSubclass</code></td></tr>
+<tr><td>scholarshipPercent (register)</td><td>X &lt; 0 · V 0–100 · X &gt; 100</td><td><b>−1, 0, 1 · 99, 100, 101</b></td><td><code>scholarshipPercentOutsideZeroToHundredIsRejected / …FromZeroToHundredIsAccepted</code></td></tr>
+<tr><td>several invalid fields</td><td>first failing rule wins</td><td>id &gt; age &gt; blacklist &gt; history &gt; prerequisite &gt; scholarship</td><td><code>validationRulesAreCheckedInOrder</code> + 2 tests</td></tr>
+<tr><td>regular max discount</td><td>completed ≤ 0 → 5% · ≥ 1 → 15%</td><td><b>0, 1</b> (+ −1, 2)</td><td><code>PricingEpBvaTest.regularMaximumDiscountSwitchesAtOneCompletedCourse</code></td></tr>
+<tr><td>scholarship max discount (depends on completed)</td><td>pct below / at / above the regular maximum</td><td><b>4, 5, 6</b> (completed 0) · <b>14, 15, 16</b> (completed 1)</td><td><code>scholarshipMaximumDiscountIsTheLargerOfRegularAndScholarship</code></td></tr>
+<tr><td>loyalty age (regular only)</td><td>age ≤ 30 · age &gt; 30</td><td><b>29, 30, 31</b></td><td><code>loyaltyBonusForRegularParticipantsEndsAfterAgeThirty</code></td></tr>
+<tr><td>loyalty age (scholarship)</td><td>one class, no age boundary</td><td>30, 31, 100</td><td><code>loyaltyAgeBoundaryDisappearsForScholarshipParticipants</code></td></tr>
+<tr><td>scholarship + loyalty vs cap 100</td><td>pct + 10 &lt; 100 · = 100 · &gt; 100</td><td><b>89, 90, 91</b> (+ 14/15/16, 100)</td><td><code>loyaltyBonusIsAddedOnTopOfTheScholarshipAndCappedAtHundred</code></td></tr>
+<tr><td>scholarship without loyalty</td><td>pct ≤ 5 · 5 &lt; pct &lt; 100 · pct = 100</td><td>4, 5, 6 · 99, 100</td><td><code>scholarshipWithoutLoyaltyUsesTheLargerDiscount</code></td></tr>
+<tr><td>scholarship (direct <code>calculatePayableAmount</code>)</td><td>&lt; 0 → 5% · &gt; 100 → clamped to 100%</td><td>−1, 101, 1000</td><td><code>directPricingClampsOutOfRangeScholarships</code></td></tr>
+<tr><td>discount amount rounding</td><td>basePrice·d/100 truncated</td><td><b>19, 20, 21</b> at 5% · 999 · 1001</td><td><code>discountAmountIsTruncatedSoTheParticipantPaysTheRemainder</code></td></tr>
+<tr><td>occupancy at register (capacity 1, 2, 3)</td><td>active &lt; capacity · active = capacity · (&gt; infeasible)</td><td><b>cap − 1, cap</b></td><td><code>CapacityEpBvaTest.lastFreeSeatIsGiven / fullCourseWaitlists</code></td></tr>
+<tr><td>which statuses hold a seat</td><td>PENDING, ENROLLED, LOCKED · not WAITLISTED, CANCELLED, REJECTED</td><td>–</td><td><code>enrolledAndLockedParticipantsOccupySeats / rejectedWaitlisted…DoNotOccupySeats</code></td></tr>
+<tr><td>consecutive failed payments</td><td>1–2 → FAILED · 3 → LOCKED · 4th (after expiry) → relock</td><td><b>2, 3, 4</b></td><td><code>PaymentLockBvaTest.thirdConsecutiveFailureLocks / declinedPaymentAfterTheLockEnd…</code></td></tr>
+<tr><td>now vs lockedUntil (= lock time + 15)</td><td>now &lt; until · now ≥ until</td><td><b>until−1, until, until+1</b></td><td><code>paymentBeforeTheLockExpiresIsRefused… / acceptedPaymentFromTheLockEndUnlocksAndEnrols</code></td></tr>
+</table>
+
+<h3>1.2 State space and the FSM</h3>
+<p>The <code>Status</code> enum alone is not the state. For one participant record, the real state is formed by <b>status</b>, the <b>failedAttempts</b> counter and the <b>lockedUntil</b> value compared with the caller's <code>now</code>. The course-wide <b>number of active records vs capacity</b> and the record's <b>position in the wait-list</b> act as guards. The counter separates three different PENDING states. It is not reset by an unlock (lines 109–113), so after the first lock a single failure locks again. <code>NEW</code> is never assigned: an unknown id simply has no record, and <code>getStatus</code> returns <code>null</code>. Time is checked only when <code>pay</code> is called, so a lock never expires on its own.</p>
+
+<div class="hand" data-src="../figures/fsm-hand-drawn.jpg" data-caption="Figure 1 · Hand-drawn FSM of one enrollment record (states, events, [guards] / actions; illegal events I1–I3 listed under the diagram)."></div>
+
+<table class="small keep">
+<tr><th>Id</th><th>From → To</th><th>Event [guard] / action</th><th>Id</th><th>From → To</th><th>Event [guard] / action</th></tr>
+<tr><td>T1</td><td>NEW → REJECTED</td><td>register [invalid] / audit REJECTED:id:reason</td><td>T10</td><td>LOCKED → LOCKED</td><td>pay(any) [now &lt; until] / none</td></tr>
+<tr><td>T2</td><td>NEW → P0</td><td>register [valid ∧ active &lt; cap] / amount fixed</td><td>T11</td><td>LOCKED → ENROLLED</td><td>pay(true) [now ≥ until] / UNLOCKED, f = 0</td></tr>
+<tr><td>T3</td><td>NEW → WAITLISTED</td><td>register [valid ∧ active ≥ cap] / enqueue</td><td>T12</td><td>LOCKED → LOCKED</td><td>pay(false) [now ≥ until] / UNLOCKED, f++, until = now + 15</td></tr>
+<tr><td>T4</td><td>P0 → ENROLLED</td><td>pay(true)</td><td>T13–15</td><td>P0, P1, P2 → CANCELLED</td><td>cancel / no refund, <i>no promotion</i></td></tr>
+<tr><td>T5</td><td>P0 → P1</td><td>pay(false) / f = 1</td><td>T16</td><td>ENROLLED → CANCELLED</td><td>cancel / REFUNDED, promote queue head</td></tr>
+<tr><td>T6</td><td>P1 → ENROLLED</td><td>pay(true) / f = 0</td><td>T17</td><td>WAITLISTED → CANCELLED</td><td>cancel / dequeue</td></tr>
+<tr><td>T7</td><td>P1 → P2</td><td>pay(false) / f = 2</td><td>T18</td><td>WAITLISTED → P0</td><td>promotion [head ∧ another record refunded]</td></tr>
+<tr><td>T8</td><td>P2 → ENROLLED</td><td>pay(true) / f = 0</td><td>I1</td><td>any record → same</td><td>register / ALREADY_PROCESSED (8 states)</td></tr>
+<tr><td>T9</td><td>P2 → LOCKED</td><td>pay(false) / f = 3, until = now + 15</td><td>I2, I3</td><td>see right</td><td>pay in NEW, ENROLLED, WAITLISTED, CANCELLED, REJECTED → NOT_PAYABLE · cancel in NEW, LOCKED, CANCELLED, REJECTED → NOT_CANCELLABLE</td></tr>
+</table>
+<p class="note">P0/P1/P2 = PENDING_PAYMENT with f = 0/1/2 failed attempts. Each of the 18 legal transitions and all 17 illegal (state, event) pairs have their own test in <code>EnrollmentFsmTest</code> (<code>t01…t18</code>, <code>i1…i3</code>). The illegal tests also check that the status, the counter and the audit log are unchanged.</p>
+
+<p><b>Comparison with the AI's FSM.</b> (a) The AI keeps a single PENDING_PAYMENT state with a self-loop guarded by “failedAttempts + 1 &lt; 3”. This hides the counter inside a guard. The model can then be “transition-covered” by one failure and one lock, so the second failure and the P1/P2 → ENROLLED counter reset never become test obligations. (b) Its diagram merges two LOCKED self-loops into one arrow: “pay while locked” and “declined pay after expiry”. They have different actions. The first does nothing, while the second writes three audit events, increments the counter and re-arms the lock. Covering that arrow once does not cover both behaviours. (c) It does include the lazy unlock and the missing promotion after a pending cancellation, as the code does. Behaviour we recorded but did not “fix”, because the code may not be changed: a declined payment after a lock relocks immediately (T12), and a seat freed by a pending cancellation goes to the next newcomer rather than to the queue (T13–15 + T2). A LOCKED participant also cannot cancel and keeps the seat (I3).</p>
+
+<h3>1.3 Black-box tests and transition pairs</h3>
+<p><code>blackbox</code> has 7 classes, 64 methods and 166 executions, independent of <code>baseline_ai</code>. Repeated inputs use <code>@ParameterizedTest</code>, and <code>Fixtures.courseWith(State)</code> drives a record into any FSM state. Critical transition pairs (<code>TransitionPairTest</code>):</p>
+<table class="small keep">
+<tr><th>Pair</th><th>Test</th><th>Risk covered</th></tr>
+<tr><td>T9 → T12 (via LOCKED)</td><td><code>tp1_t09ThenT12_lockedParticipantIsRelockedByASingleFailureAfterExpiry</code></td><td>The implicit counter survives an unlock: a fourth failure relocks with a new <code>until</code>, and the new lock really blocks payment.</td></tr>
+<tr><td>T10 → T11 (via LOCKED)</td><td><code>tp2_t10ThenT11_lockHoldsUntilTheLastMinuteAndReleasesExactlyAtTheEnd</code></td><td>An off-by-one in <code>now &lt; until</code>. A refused attempt must not change state, and the later unlock must reset the counter and log UNLOCKED before PAYMENT_ACCEPTED.</td></tr>
+<tr><td>T18 → T4 (via P0, triggered by T16)</td><td><code>tp3_t18ThenT04_promotedParticipantPaysTheAmountFixedAtRegistration</code></td><td>Seat accounting across records: the refund frees exactly one seat, the queue head pays the amount fixed when it joined the queue, and the course is full again afterwards.</td></tr>
+<tr><td>T3 → T17 (via WAITLISTED)</td><td><code>tp4_t03ThenT17_cancelledWaitlistEntryIsNeverPromoted</code></td><td>A stale queue entry: a cancelled waiter must be skipped and the next waiter promoted.</td></tr>
+<tr><td>T13 → T2 (pending cancel, then newcomer)</td><td><code>tp5_t13ThenT02_seatFreedByAPendingCancellationGoesToANewcomerNotTheQueue</code></td><td>Queue-jumping (observed behaviour): the waiter stays WAITLISTED.</td></tr>
+</table>
+
+<h2>2 · Structural coverage: CFG, Edge-Pair and CACC</h2>
+
+<h3>2.1 CFG of <code>validateParticipant</code> (TARGET: CFG)</h3>
+<p>We gave each clause of a compound condition its own node, because Java short-circuits <code>||</code>. We also expanded the virtual call on line 83 into its two possible targets. The outcome of that decision is computed by two different method bodies, and that is the only place where the graph hides a correlation.</p>
+<div class="cfg">
+<div class="cfg-fig">
+<div class="hand" data-src="../figures/cfg-hand-drawn.jpg" data-caption="Figure 2 · Hand-drawn CFG of CourseEnrollment.validateParticipant (node numbers and lines as in the table)."></div>
+</div>
+<div class="cfg-side">
+<table class="small">
+<tr><th>Node</th><th>Code</th><th>Line</th></tr>
+<tr><td>1 (initial)</td><td><code>p.getId().isBlank()</code></td><td>79</td></tr>
+<tr><td>2</td><td><code>return "EMPTY_ID"</code></td><td>79</td></tr>
+<tr><td>3</td><td><code>getAge() &lt; 16</code></td><td>80</td></tr>
+<tr><td>4</td><td><code>getAge() &gt; 100</code></td><td>80</td></tr>
+<tr><td>5</td><td><code>return "AGE_OUT_OF_RANGE"</code></td><td>80</td></tr>
+<tr><td>6</td><td><code>isBlacklisted()</code></td><td>81</td></tr>
+<tr><td>7</td><td><code>return "BLACKLISTED"</code></td><td>81</td></tr>
+<tr><td>8</td><td><code>getCompletedCourses() &lt; 0</code></td><td>82</td></tr>
+<tr><td>9</td><td><code>return "INVALID_HISTORY"</code></td><td>82</td></tr>
+<tr><td>10</td><td>call <code>satisfiesCoursePrerequisite</code>, dispatch on runtime type</td><td>83</td></tr>
+<tr><td>11</td><td>Participant body <code>!adv || placement</code>, then <code>!</code> of line 83</td><td>Participant.java 33</td></tr>
+<tr><td>12</td><td>Scholarship body <code>super… || waiver</code>, then <code>!</code> of line 83</td><td>ScholarshipParticipant.java 26</td></tr>
+<tr><td>13</td><td><code>return "PREREQUISITE"</code></td><td>83</td></tr>
+<tr><td>14</td><td><code>p instanceof ScholarshipParticipant</code></td><td>84</td></tr>
+<tr><td>15</td><td><code>getScholarshipPercent() &lt; 0</code></td><td>85</td></tr>
+<tr><td>16</td><td><code>getScholarshipPercent() &gt; 100</code></td><td>85</td></tr>
+<tr><td>17</td><td><code>return "INVALID_SCHOLARSHIP"</code></td><td>86</td></tr>
+<tr><td>18</td><td><code>return null</code></td><td>88</td></tr>
+</table>
+<p class="note">Edges (22): 1-2, 1-3, 3-5, 3-4, 4-5, 4-6, 6-7, 6-8, 8-9, 8-10, 10-11, 10-12, 11-13, 11-14, 12-13, 12-14, 14-15, 14-18, 15-17, 15-16, 16-17, 16-18. Final nodes: 2, 5, 7, 9, 13, 17, 18.</p>
+<p><b>Edge-Pair test requirements</b> (all reachable paths of length ≤ 2; 23 in total). [1,2] is included because the edge cannot be extended to length 2.</p>
+<table class="small">
+<tr><th>Feasible (21)</th><td>[1,2] · [1,3,4] · [1,3,5] · [3,4,5] · [3,4,6] · [4,6,7] · [4,6,8] · [6,8,9] · [6,8,10] · [8,10,11] · [8,10,12] · [10,11,13] · [10,11,14] · [10,12,13] · [10,12,14] · [11,14,18] · [12,14,15] · [14,15,16] · [14,15,17] · [15,16,17] · [15,16,18]</td></tr>
+<tr><th>Infeasible (2)</th><td><b>[11,14,15]</b> · <b>[12,14,18]</b></td></tr>
+</table>
+</div>
+</div>
+
+<p><b>Infeasibility proofs.</b> <i>[11,14,15]:</i> node 11 runs only when line 83 dispatches to <code>Participant.satisfiesCoursePrerequisite</code>. <code>ScholarshipParticipant</code> overrides that method (ScholarshipParticipant.java 25-26), so the runtime class of <code>p</code> is not ScholarshipParticipant or a subtype of it. <code>p</code> is a parameter that lines 79–84 never reassign, so on line 84 <code>p instanceof ScholarshipParticipant</code> is false. Edge 14→15 requires it to be true, a contradiction. <i>[12,14,18]:</i> node 12 runs only when the runtime class of <code>p</code> is ScholarshipParticipant. The class is <code>final</code>, so the receiver is exactly that class. Line 84 is then necessarily true, and edge 14→18 (instanceof false) is impossible. Without the expansion of line 83, all TRs would be feasible. The correlation between the two decisions exists only because the type both <i>selects</i> the body on line 83 and is <i>tested</i> on line 84.</p>
+
+<p><b>Minimum test paths: 11.</b> Every test path ends in exactly one “terminal” TR: [1,2], [1,3,5], [3,4,5], [4,6,7], [6,8,9], [10,11,13], [10,12,13], [11,14,18], [14,15,17], [15,16,17] or [15,16,18]. These are 11 distinct TRs, so no fewer than 11 paths can exist. The 11 paths below also cover the 10 inner TRs. Each is one <code>whitebox.ValidateParticipantEdgePairTest</code> method named after the path: <code>path01_1_2</code> · <code>path02_1_3_5</code> · <code>path03_1_3_4_5</code> · <code>path04_…_6_7</code> · <code>path05_…_8_9</code> · <code>path06_…_10_11_13</code> · <code>path07_…_10_12_13</code> · <code>path08_…_10_11_14_18</code> · <code>path09_…_12_14_15_17</code> · <code>path10_…_15_16_17</code> · <code>path11_…_15_16_18</code>.</p>
+
+<p><b>Gap in <code>baseline_ai</code>.</b> We ran the AI suite against a temporary copy of the class that logs node sequences (<code>docs/experiments/trace-instrumentation.patch</code>, never part of <code>src/main</code>). It executed all 11 paths, so it misses <b>none</b> of the 21 feasible Edge-Pairs. This, however, is something JaCoCo cannot show (see 2.3). Path 7 ([10,12,13], a scholarship participant failing the prerequisite) is reached by only one row of a parameterized test (<code>RegistrationValidationTest</code>, line 116), and that row is missing from the AI's own EP table (issue 1).</p>
+
+<h3>2.2 CACC of the loyalty predicate (TARGET: CACC, lines 95–97)</h3>
+<p>P = <i>a</i> ∧ <i>b</i> ∧ (<i>c</i> ∨ <i>d</i>) with <i>a</i> = completedCourses &gt; 0, <i>b</i> = placement passed, <i>c</i> = age ≤ 30 and <i>d</i> = instanceof ScholarshipParticipant. Determination conditions: <i>a</i> and <i>b</i> determine P when the other one is true and (c ∨ d) is true. <i>c</i> determines P when a ∧ b ∧ ¬d holds, and <i>d</i> when a ∧ b ∧ ¬c holds. P is observable as +10 discount points. With basePrice 1000, the amount is 1000 − 10·(max discount + 10·P).</p>
+<table class="small keep">
+<tr><th>Major clause</th><th>Row (a b c d)</th><th>P</th><th>Input (age, completed, placement, type)</th><th>Amount</th><th>Test in <code>whitebox.LoyaltyDiscountCaccTest</code></th></tr>
+<tr><td rowspan="2">a</td><td>R1 T T T F</td><td>T</td><td>30, 1, yes, regular</td><td>750</td><td rowspan="2"><code>majorClauseA_completedCourses_rows1and2</code></td></tr>
+<tr><td>R2 F T T F</td><td>F</td><td>30, 0, yes, regular</td><td>950</td></tr>
+<tr><td rowspan="2">b</td><td>R1 T T T F</td><td>T</td><td>30, 1, yes, regular</td><td>750</td><td rowspan="2"><code>majorClauseB_placementPassed_rows1and3</code></td></tr>
+<tr><td>R3 T F T F</td><td>F</td><td>30, 1, no, regular</td><td>850</td></tr>
+<tr><td rowspan="2">c</td><td>R1 T T T F</td><td>T</td><td>30, 1, yes, regular</td><td>750</td><td rowspan="2"><code>majorClauseC_ageAtMostThirty_rows1and4</code></td></tr>
+<tr><td>R4 T T F F</td><td>F</td><td>31, 1, yes, regular</td><td>850</td></tr>
+<tr><td rowspan="2">d</td><td>R5 T T F T</td><td>T</td><td>31, 1, yes, scholarship 0%</td><td>750</td><td rowspan="2"><code>majorClauseD_scholarshipType_rows5and4</code></td></tr>
+<tr><td>R4 T T F F</td><td>F</td><td>31, 1, yes, regular</td><td>850</td></tr>
+</table>
+<p><b>Baseline.</b> JaCoCo reports 100% branch coverage of lines 95–97 for <code>baseline_ai</code> (8 of 8 branches). The trace above shows that the AI suite also evaluated correct CACC pairs for all four clauses, through its <code>cacc*</code> tests and pricing rows. So in this project the AI did test every clause independently. What JaCoCo cannot tell us is whether that is true: the next section shows a branch-complete test set for which it is false.</p>
+
+<h3>2.3 Subsumption: why high branch coverage did not guarantee Edge-Pair or CACC</h3>
+<p>Edge-Pair subsumes Edge coverage, and CACC subsumes predicate coverage; the converse does not hold. We checked this on this project with <code>docs/experiments/BranchAdequateTest.java</code>, run in a scratch copy. It produces <b>100% JaCoCo branch coverage of lines 79–100 and of <code>ScholarshipParticipant</code></b>, yet it misses Edge-Pair [10,12,13] and the CACC pair for <i>a</i>. (1) JaCoCo counts branches per method, not per calling context. The scholarship body's branches were covered by direct unit calls, and line 83's two outcomes by regular participants. The path “scholarship participant rejected on line 83” was therefore never executed, and no counter turned red. (2) For the predicate, the set uses rows FFFF, TFFF, TTTF, TTFT and TTFF. Every bytecode branch of <i>a</i>, <i>b</i>, <i>c</i> and <i>d</i> is taken both ways, but the only row with <i>a</i> = F also has <i>b</i> = F. There <i>a</i> is not active, because short-circuit evaluation stops after <i>a</i>, and JaCoCo never sees the values of clauses that were not evaluated. So 100% branch coverage tells us nothing about determination. The AI baseline satisfied both criteria by choice of data, not because the metric forced it.</p>
+
+<h2>3 · Mutation testing, RIPR and conceptual challenges</h2>
+
+<h3>3.1 Before/after and RIPR analysis</h3>
+<table class="narrow keep">
+<tr><th>Metric</th><th>baseline_ai</th><th>after blackbox + whitebox</th><th>final (all four packages)</th></tr>
+<tr><td>Tests (methods / executions)</td><td>67 / 167</td><td>144 / 346</td><td>148 / 350</td></tr>
+<tr><td>JaCoCo line</td><td>132/133 = 99.2%</td><td>132/133 = 99.2%</td><td>132/133 = 99.2%</td></tr>
+<tr><td>JaCoCo branch</td><td>100/102 = 98.0%</td><td>100/102 = 98.0%</td><td>100/102 = 98.0%</td></tr>
+<tr><td>PIT mutation coverage</td><td>168/172 = 97.7%</td><td>168/172 = 97.7%</td><td>169/172 = 98.3%</td></tr>
+<tr><td>PIT test strength</td><td>168/172 = 97.7%</td><td>168/172 = 97.7%</td><td>169/172 = 98.3%</td></tr>
+</table>
+<p class="note">Without <code>baseline_ai</code>, our own <code>blackbox</code> + <code>whitebox</code> + <code>mutation</code> suites (81 methods, 183 executions) reach the same final figures: JaCoCo 132/133 lines and 100/102 branches, PIT 169/172. The missing line (152) and branches (147) are infeasible: see the invariant in 3.2.</p>
+<img class="shot" src="../figures/pit-final-summary.png" alt="PITest final summary: line coverage 123/124, mutation coverage 169/172, test strength 169/172">
+
+<p>The baseline left exactly four mutants alive, and we analyse all four. None of them died at the Revealability stage, so the weak-oracle requirement is answered after the table with killed mutants from the AI suite's per-test results.</p>
+<table class="small keep">
+<tr><th style="width:7%">#</th><th style="width:22%">Line · PIT mutation</th><th>Where the baseline stopped (R → I → P → R)</th><th style="width:26%">Killing test (<code>mutation</code>)</th></tr>
+<tr><td>M1 (OO)</td><td>ScholarshipParticipant.java 17 · <code>hasPrerequisiteWaiver</code> returns <code>true</code></td><td><b>Infection.</b> The subclass accessor is reached only in <code>ScholarshipParticipantTest</code> (line 31), for a participant <i>with</i> a waiver, where <code>true</code> is the correct value. The overriding <code>satisfiesCoursePrerequisite</code> reads the field directly, so registration tests never call the accessor.</td><td><code>ScholarshipWaiverMutationTest.hasPrerequisiteWaiverIsFalseWhenNoWaiverWasGranted</code></td></tr>
+<tr><td>M2 (OO)</td><td>CourseEnrollment.java 99 · <code>instanceof ScholarshipParticipant</code> replaced by <code>false</code></td><td><b>Propagation.</b> For a scholarship input the branch is skipped (infected control flow), but <code>discount</code> keeps the same value, so nothing propagates.</td><td>none: equivalent (3.2)</td></tr>
+<tr><td>M3</td><td>CourseEnrollment.java 147 · <code>next != null</code> replaced by <code>true</code></td><td><b>Infection.</b> The condition is already true in every reachable state.</td><td>none: equivalent (3.2)</td></tr>
+<tr><td>M4</td><td>CourseEnrollment.java 147 · <code>next.status == WAITLISTED</code> replaced by <code>true</code></td><td><b>Infection.</b> Same invariant as M3.</td><td>none: equivalent (3.2)</td></tr>
+</table>
+<p><b>Weak oracle (Revealability) in the AI suite.</b> We ran PIT on <code>baseline_ai</code> alone with <code>fullMutationMatrix</code>. Take the mutant “removed call to <code>audit(LOCKED…)</code>” on line 125. 13 AI tests reach the third failure, infect the log (the LOCKED entry is missing) and propagate it to observable output (<code>getAuditLog()</code> differs). Yet 10 of them pass, because they never read the log: for example <code>PaymentAndLockingTest.lockedParticipantKeepsSeat</code>, <code>declinedWhileLockedDoesNotIncrement</code> and <code>payBeforeLockExpiryIsRefused</code>. Only 3 AI tests reveal it. Similarly, 3 of the 5 AI tests that execute <code>audit(PROMOTED…)</code> (line 149) do not reveal its removal. These mutants were still killed, so the weakness appears only per test, not in the 97.7% score. Our FSM tests assert the audit log after every transition.</p>
+
+<h3>3.2 Equivalent mutants (final report survivors)</h3>
+<p><b>M2: line 99 forced false (line 100 skipped).</b> Let <i>s</i> be the scholarship percent and <i>r</i> ∈ {5, 15}. Line 93 sets d₀ = min(max(r, s), 100), and line 98 gives d₁ ∈ {d₀, min(100, d₀ + 10)}, so d₀ ≤ d₁ ≤ 100. Line 100 computes min(100, max(d₁, s)). If s ≤ 100, then d₁ ≥ d₀ ≥ min(s, 100) = s, so max(d₁, s) = d₁ and the result is d₁. If s &gt; 100, then d₀ = 100, so d₁ = 100 and the result is min(100, s) = 100 = d₁. Line 100 therefore never changes <code>discount</code>. The pattern variable has no other use, and the getter has no side effects. Every input, including the unvalidated percentages accepted by the public method, gives the same amount.</p>
+<p><b>M3 and M4: line 147 forced true.</b> Invariant: <i>every id in <code>waitlist</code> maps to a record whose status is WAITLISTED</i>. It holds initially (the queue is empty). An id is enqueued only on line 66, with a record just created as WAITLISTED. A record leaves WAITLISTED only on line 136, where line 137 removes its id, or on line 148, after line 145 has already dequeued it. Records are never removed or replaced, because <code>put</code> happens only after <code>containsKey</code> was false. Hence on line 147 <code>next != null</code> and <code>next.status == WAITLISTED</code> are always true. Replacing either one with <code>true</code> leaves every execution unchanged. The same invariant makes line 152 (looping back) and the two false branches on line 147 unreachable. This is why JaCoCo stays below 100% in every run.</p>
+
+<h3>3.3 Two conceptual challenges</h3>
+<p><b>Weak without strong mutation.</b> Mutant: line 98 <code>discount + 10</code> → <code>discount - 10</code> (PIT “Replaced integer addition with subtraction”). Input: <code>new CourseEnrollment(1, 1000, false).calculatePayableAmount(new ScholarshipParticipant("s", 40, 1, false, true, 100, false))</code>. Reachability holds, since P is true. Infection: right after line 98 the original has <code>discount</code> = min(100, 110) = 100, while the mutant has min(100, 90) = 90. The mutant is weakly killed. Propagation fails: line 100 sets min(100, max(90, 100)) = 100, so both programs return 0. The mutant survives this input under strong mutation. It is strongly killed by inputs without a dominating scholarship, e.g. <code>LoyaltyDiscountCaccTest.majorClauseA…</code>.</p>
+<p><b>A fault the final suite does not detect.</b> Replace line 102 with <code>int discountAmount = (int) (basePrice * discount / 100);</code> and <code>return basePrice - discountAmount;</code>. We applied it to a scratch copy, and all 350 final tests still pass. For basePrice 30 000 000 000 at 25%, it returns 31 089 934 592 instead of 22 500 000 000. Why it escapes: mutation testing assumes real faults are coupled to small syntactic changes of the <i>existing</i> code. PIT's <code>STRONGER</code> group has no operator that narrows a type, and every mutant of line 102 is already killed by prices up to 1001. A mutation-adequate suite therefore gives no reason to try discount amounts above 2³¹ − 1, and our EP for basePrice (&lt; 0 / ≥ 0) did not split by magnitude either.</p>
+
+<h3>3.4 Analytical summary and stopping rule</h3>
+<p><b>(1) Systematic AI blind spots.</b> The AI's tests were better than its models. Its EP table lost the subclass-dependent partitions and mixed the validated <code>register</code> with the unvalidated <code>calculatePayableAmount</code>. Its FSM hid the failure counter inside a guard and merged self-loops with different actions. It never argued which boundaries or branches are infeasible. Its oracles were uneven: many tests check the result but not side effects such as the audit log (3.1). High JaCoCo numbers can mislead because they are context-free and blind to unevaluated clauses. In our experiment, 100% branch coverage coexisted with a missing Edge-Pair and a missing CACC pair. In addition, all four packages give the same 99.2% / 98.0%, so JaCoCo could not distinguish a 67-test suite from a 148-test suite at all. <b>(2) Why not 100%.</b> Two Edge-Pair TRs are infeasible by the dispatch argument. One line and two branches of <code>promoteNextWaitlisted</code> are dead by the wait-list invariant. Three mutants are equivalent. Deciding these questions is undecidable in general (lecture 16, slide 14), so chasing them costs effort without adding fault detection. Our stopping rule was to stop when every remaining requirement or mutant had a written proof of infeasibility or equivalence. In this project that point was 21/21 feasible Edge-Pairs, 4/4 CACC pairs, 35/35 FSM transitions and 169/169 killable mutants. Even so, 3.3 shows that this “complete” state still misses a realistic overflow fault, because the criteria measure the tests against the code as written, not against faults outside the input regions they explore.</p>
+
+<p class="note"><b>Reproduce:</b> <code>mvn clean test jacoco:report</code> → <code>target/site/jacoco/index.html</code> · <code>mvn org.pitest:pitest-maven:mutationCoverage -DtimestampedReports=false</code> → <code>target/pit-reports/index.html</code>. The baseline numbers come from the same commands run with only <code>baseline_ai</code> present. <b>Sources:</b> CA4 assignment brief. Khamespanah, lectures 16 (<i>Test Coverage Criteria</i>, slides 7–8, 14 and 17), 17 (<i>Boundary, Equivalence, State-Based</i>, slides 4–10 and 14) and 18 (<i>Mutation Testing</i>, slides 8 and 10–17).</p>
+
+</body>
+</html>

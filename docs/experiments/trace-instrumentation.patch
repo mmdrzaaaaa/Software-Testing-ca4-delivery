@@ -1,0 +1,57 @@
+--- src/main/java/edu/university/enrollment/CourseEnrollment.java
++++ src/main/java/edu/university/enrollment/CourseEnrollment.java (temporary trace copy)
+@@ -74,17 +74,36 @@
+     }
+ 
+     /** Returns null when valid, otherwise a stable reason code. */
++    public static final java.util.Set<String> PATHS = new java.util.TreeSet<>();
++    public static final java.util.Set<String> CLAUSES = new java.util.TreeSet<>();
++    static { Runtime.getRuntime().addShutdownHook(new Thread(() -> {
++        try { java.nio.file.Files.writeString(java.nio.file.Path.of(System.getProperty("trace.out", "trace.txt")), String.join("\n", PATHS) + "\n" + String.join("\n", CLAUSES) + "\n"); } catch (Exception e) { } })); }
+     private String validateParticipant(Participant p) {
+-        // TARGET: CFG -- intentionally structured for manual CFG and Edge-Pair analysis.
+-        if (p.getId().isBlank()) return "EMPTY_ID";
+-        if (p.getAge() < 16 || p.getAge() > 100) return "AGE_OUT_OF_RANGE";
+-        if (p.isBlacklisted()) return "BLACKLISTED";
+-        if (p.getCompletedCourses() < 0) return "INVALID_HISTORY";
+-        if (!p.satisfiesCoursePrerequisite(advancedCourse)) return "PREREQUISITE";
++        StringBuilder t = new StringBuilder("1");
++        String r = validateTraced(p, t);
++        PATHS.add("[" + t + "]");
++        return r;
++    }
++    private String validateTraced(Participant p, StringBuilder t) {
++        if (p.getId().isBlank()) { t.append(",2"); return "EMPTY_ID"; }
++        t.append(",3");
++        if (p.getAge() < 16) { t.append(",5"); return "AGE_OUT_OF_RANGE"; }
++        t.append(",4");
++        if (p.getAge() > 100) { t.append(",5"); return "AGE_OUT_OF_RANGE"; }
++        t.append(",6");
++        if (p.isBlacklisted()) { t.append(",7"); return "BLACKLISTED"; }
++        t.append(",8");
++        if (p.getCompletedCourses() < 0) { t.append(",9"); return "INVALID_HISTORY"; }
++        t.append(",10").append(p instanceof ScholarshipParticipant ? ",12" : ",11");
++        if (!p.satisfiesCoursePrerequisite(advancedCourse)) { t.append(",13"); return "PREREQUISITE"; }
++        t.append(",14");
+         if (p instanceof ScholarshipParticipant scholarship) {
+-            if (scholarship.getScholarshipPercent() < 0 || scholarship.getScholarshipPercent() > 100)
+-                return "INVALID_SCHOLARSHIP";
++            t.append(",15");
++            if (scholarship.getScholarshipPercent() < 0) { t.append(",17"); return "INVALID_SCHOLARSHIP"; }
++            t.append(",16");
++            if (scholarship.getScholarshipPercent() > 100) { t.append(",17"); return "INVALID_SCHOLARSHIP"; }
+         }
++        t.append(",18");
+         return null;
+     }
+ 
+@@ -95,6 +114,9 @@
+         boolean eligibleForLoyaltyDiscount = participant.getCompletedCourses() > 0
+                 && participant.hasPassedPlacementTest()
+                 && (participant.getAge() <= 30 || participant instanceof ScholarshipParticipant);
++        CLAUSES.add("" + (participant.getCompletedCourses() > 0 ? 'T' : 'F') + (participant.hasPassedPlacementTest() ? 'T' : 'F')
++                + (participant.getAge() <= 30 ? 'T' : 'F') + (participant instanceof ScholarshipParticipant ? 'T' : 'F')
++                + "=" + (eligibleForLoyaltyDiscount ? 'T' : 'F'));
+         if (eligibleForLoyaltyDiscount) discount = Math.min(100, discount + 10);
+         if (participant instanceof ScholarshipParticipant scholarship) {
+             discount = Math.min(100, Math.max(discount, scholarship.getScholarshipPercent()));
